@@ -29,69 +29,58 @@ const LINE_META = {
 const LINE_ORDER = ["1","2","3","4","5","6","7","A","C","E","B","D","F","M","G","J","Z","L","N","Q","R","W","S"];
 
 const STATUS_STYLE = {
-  "Good Service":    { bg: "#0a2e1a", border: "#00933C", label: "#00933C", dot: "#00933C" },
-  "Delays":          { bg: "#2e1a0a", border: "#FF6319", label: "#FF6319", dot: "#FF6319" },
-  "Service Change":  { bg: "#1a1a2e", border: "#FCCC0A", label: "#FCCC0A", dot: "#FCCC0A" },
-  "Planned Work":    { bg: "#1a1a1a", border: "#A7A9AC", label: "#A7A9AC", dot: "#A7A9AC" },
-  "Suspended":       { bg: "#2e0a0a", border: "#EE352E", label: "#EE352E", dot: "#EE352E" },
+  "Good Service":   { bg: "#0a2e1a", border: "#00933C", label: "#00933C", dot: "#00933C" },
+  "Delays":         { bg: "#2e1a0a", border: "#FF6319", label: "#FF6319", dot: "#FF6319" },
+  "Service Change": { bg: "#1a1a2e", border: "#FCCC0A", label: "#FCCC0A", dot: "#FCCC0A" },
+  "Planned Work":   { bg: "#1a1a1a", border: "#A7A9AC", label: "#A7A9AC", dot: "#A7A9AC" },
+  "Suspended":      { bg: "#2e0a0a", border: "#EE352E", label: "#EE352E", dot: "#EE352E" },
 };
 
-const SYSTEM_PROMPT = `You are a real-time NYC MTA subway status assistant. 
-Use the web_search tool to search for "NYC MTA subway service status today" and "MTA subway alerts" to find current service information.
-Then return ONLY a valid JSON object (no markdown, no preamble, just raw JSON) with this exact structure:
-{
-  "lines": {
-    "1": { "status": "Good Service", "details": "" },
-    "2": { "status": "Good Service", "details": "" },
-    "3": { "status": "Good Service", "details": "" },
-    "4": { "status": "Good Service", "details": "" },
-    "5": { "status": "Good Service", "details": "" },
-    "6": { "status": "Good Service", "details": "" },
-    "7": { "status": "Good Service", "details": "" },
-    "A": { "status": "Good Service", "details": "" },
-    "C": { "status": "Good Service", "details": "" },
-    "E": { "status": "Good Service", "details": "" },
-    "B": { "status": "Good Service", "details": "" },
-    "D": { "status": "Good Service", "details": "" },
-    "F": { "status": "Good Service", "details": "" },
-    "M": { "status": "Good Service", "details": "" },
-    "G": { "status": "Good Service", "details": "" },
-    "J": { "status": "Good Service", "details": "" },
-    "Z": { "status": "Good Service", "details": "" },
-    "L": { "status": "Good Service", "details": "" },
-    "N": { "status": "Good Service", "details": "" },
-    "Q": { "status": "Good Service", "details": "" },
-    "R": { "status": "Good Service", "details": "" },
-    "W": { "status": "Good Service", "details": "" },
-    "S": { "status": "Good Service", "details": "" }
-  },
-  "alerts": [
-    { "lines": ["A", "C"], "headline": "...", "description": "..." }
-  ],
-  "fetchedAt": "ISO timestamp string"
+function parseAlerts(data) {
+  const lineStatus = {};
+  const alerts = [];
+  LINE_ORDER.forEach(l => { lineStatus[l] = { status: "Good Service", details: "" }; });
+
+  const entities = data?.entity || [];
+  entities.forEach(entity => {
+    const alert = entity?.alert;
+    if (!alert) return;
+    const header = alert.headerText?.translation?.[0]?.text || "";
+    const description = alert.descriptionText?.translation?.[0]?.text || "";
+    const affectedLines = [];
+
+    (alert.informedEntity || []).forEach(ie => {
+      const route = ie.routeId?.toUpperCase();
+      if (route && LINE_META[route]) {
+        affectedLines.push(route);
+        const effect = alert.effect || "";
+        let status = "Service Change";
+        if (effect === "SIGNIFICANT_DELAYS" || effect === "DETOUR") status = "Delays";
+        else if (effect === "NO_SERVICE") status = "Suspended";
+        else if (effect === "MODIFIED_SERVICE" || effect === "REDUCED_SERVICE") status = "Service Change";
+        else if (effect === "OTHER_EFFECT" || effect === "UNKNOWN_EFFECT") status = "Planned Work";
+        if (lineStatus[route].status === "Good Service") {
+          lineStatus[route] = { status, details: header };
+        }
+      }
+    });
+
+    if (affectedLines.length > 0) {
+      alerts.push({
+        lines: [...new Set(affectedLines)],
+        headline: header,
+        description: description,
+      });
+    }
+  });
+
+  return { lineStatus, alerts };
 }
-Status values MUST be exactly one of: "Good Service", "Delays", "Service Change", "Planned Work", "Suspended".
-Fill in real data from your search. Return ONLY the JSON object.`;
 
 async function fetchSubwayStatus() {
-  const resp = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-20250514",
-      max_tokens: 1000,
-      tools: [{ type: "web_search_20250305", name: "web_search" }],
-      system: SYSTEM_PROMPT,
-      messages: [{ role: "user", content: "Get the current NYC subway service status right now." }],
-    }),
-  });
+const resp = await fetch("/api/subway");  if (!resp.ok) throw new Error("MTA API error");
   const data = await resp.json();
-  const textBlocks = data.content?.filter(b => b.type === "text").map(b => b.text).join("");
-  const cleaned = textBlocks.replace(/```json|```/g, "").trim();
-  const jsonStart = cleaned.indexOf("{");
-  const jsonEnd = cleaned.lastIndexOf("}");
-  if (jsonStart === -1) throw new Error("No JSON in response");
-  return JSON.parse(cleaned.slice(jsonStart, jsonEnd + 1));
+  return parseAlerts(data);
 }
 
 function LineBadge({ line, status, onClick, selected }) {
@@ -115,7 +104,6 @@ function LineBadge({ line, status, onClick, selected }) {
         background: meta.color, color: meta.text,
         fontFamily: "'Bebas Neue', sans-serif",
         fontSize: 20, display: "flex", alignItems: "center", justifyContent: "center",
-        letterSpacing: 0, fontWeight: 400, flexShrink: 0,
         boxShadow: `0 0 8px ${meta.color}55`,
       }}>
         {line}
@@ -165,7 +153,6 @@ export default function SubwayStatus() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [selected, setSelected] = useState(null);
-  const [tick, setTick] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -181,14 +168,9 @@ export default function SubwayStatus() {
 
   useEffect(() => { load(); }, []);
 
-  useEffect(() => {
-    const t = setInterval(() => setTick(x => x + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const lines = data?.lines || {};
+  const lines = data?.lineStatus || {};
   const alerts = data?.alerts || [];
-  const selectedLineData = selected ? { status: lines[selected]?.status, details: lines[selected]?.details } : null;
+  const selectedLineData = selected ? lines[selected] : null;
   const selectedAlerts = selected ? alerts.filter(a => a.lines?.includes(selected)) : alerts;
 
   const statusCounts = LINE_ORDER.reduce((acc, l) => {
@@ -210,7 +192,6 @@ export default function SubwayStatus() {
         ::-webkit-scrollbar-track { background: #0d0d0d; }
         ::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-        @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.4; } }
         @keyframes fadeIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
       `}</style>
       <div style={{
@@ -219,8 +200,7 @@ export default function SubwayStatus() {
       }}>
         <div style={{
           borderBottom: "1px solid #1e1e1e", padding: "20px 24px 16px",
-          display: "flex", alignItems: "flex-start", justifyContent: "space-between",
-          gap: 16,
+          display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16,
         }}>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
@@ -228,7 +208,6 @@ export default function SubwayStatus() {
                 width: 32, height: 32, borderRadius: "50%",
                 background: "linear-gradient(135deg, #0039A6, #EE352E)",
                 display: "flex", alignItems: "center", justifyContent: "center",
-                fontSize: 11, fontWeight: 800, letterSpacing: 0,
               }}>
                 <span style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 14, color: "#fff" }}>M</span>
               </div>
@@ -238,38 +217,23 @@ export default function SubwayStatus() {
               }}>NYC SUBWAY STATUS</h1>
             </div>
             <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-              <span style={{ color: "#555", fontSize: 11, fontWeight: 600, letterSpacing: 1 }}>
-                {dateStr}
-              </span>
+              <span style={{ color: "#555", fontSize: 11, fontWeight: 600, letterSpacing: 1 }}>{dateStr}</span>
               <span style={{ color: "#333" }}>·</span>
-              <span style={{ color: "#555", fontSize: 11, fontWeight: 600, letterSpacing: 1 }}>
-                {timeStr}
-              </span>
-              {data?.fetchedAt && (
-                <>
-                  <span style={{ color: "#333" }}>·</span>
-                  <span style={{ color: "#2a6", fontSize: 11, fontWeight: 600 }}>
-                    LIVE
-                  </span>
-                </>
-              )}
+              <span style={{ color: "#555", fontSize: 11, fontWeight: 600, letterSpacing: 1 }}>{timeStr}</span>
+              {data && <><span style={{ color: "#333" }}>·</span><span style={{ color: "#2a6", fontSize: 11, fontWeight: 600 }}>LIVE</span></>}
             </div>
           </div>
           <button
-            onClick={load}
-            disabled={loading}
+            onClick={load} disabled={loading}
             style={{
               background: "transparent", border: "1px solid #2a2a2a",
               borderRadius: 8, color: loading ? "#555" : "#ccc",
               padding: "8px 14px", cursor: loading ? "not-allowed" : "pointer",
               fontFamily: "'Syne', sans-serif", fontSize: 12, fontWeight: 600,
               letterSpacing: 0.5, display: "flex", alignItems: "center", gap: 6,
-              transition: "all 0.15s",
             }}
-            onMouseEnter={e => { if (!loading) e.currentTarget.style.borderColor = "#555"; }}
-            onMouseLeave={e => { e.currentTarget.style.borderColor = "#2a2a2a"; }}
           >
-            <span style={{ display: "inline-block", animation: loading ? "spin 1s linear infinite" : "none", fontSize: 13 }}>↻</span>
+            <span style={{ display: "inline-block", animation: loading ? "spin 1s linear infinite" : "none" }}>↻</span>
             {loading ? "FETCHING..." : "REFRESH"}
           </button>
         </div>
@@ -277,8 +241,7 @@ export default function SubwayStatus() {
         {data && (
           <div style={{
             borderBottom: "1px solid #1a1a1a", padding: "10px 24px",
-            display: "flex", gap: 16, flexWrap: "wrap",
-            animation: "fadeIn 0.4s ease",
+            display: "flex", gap: 16, flexWrap: "wrap", animation: "fadeIn 0.4s ease",
           }}>
             {Object.entries(statusCounts).map(([status, count]) => {
               const st = STATUS_STYLE[status] || STATUS_STYLE["Good Service"];
@@ -321,8 +284,7 @@ export default function SubwayStatus() {
               <div style={{ display: "flex", flexWrap: "wrap", gap: 8, paddingTop: 20 }}>
                 {LINE_ORDER.map(line => (
                   <LineBadge
-                    key={line}
-                    line={line}
+                    key={line} line={line}
                     status={lines[line]?.status || "Good Service"}
                     onClick={l => setSelected(selected === l ? null : l)}
                     selected={selected === line}
@@ -340,17 +302,14 @@ export default function SubwayStatus() {
                   <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
                     <div style={{
                       width: 32, height: 32, borderRadius: "50%",
-                      background: LINE_META[selected]?.color,
-                      color: LINE_META[selected]?.text,
+                      background: LINE_META[selected]?.color, color: LINE_META[selected]?.text,
                       fontFamily: "'Bebas Neue', sans-serif", fontSize: 18,
                       display: "flex", alignItems: "center", justifyContent: "center",
                     }}>{selected}</div>
                     <span style={{
                       fontFamily: "'Bebas Neue', sans-serif", fontSize: 18, letterSpacing: 1,
                       color: STATUS_STYLE[selectedLineData.status]?.label,
-                    }}>
-                      {selectedLineData.status.toUpperCase()}
-                    </span>
+                    }}>{selectedLineData.status.toUpperCase()}</span>
                   </div>
                   {selectedLineData.details && (
                     <p style={{ color: "#aaa", fontSize: 13, lineHeight: 1.6, marginTop: 4 }}>
