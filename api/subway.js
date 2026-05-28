@@ -1,17 +1,17 @@
 export default async function handler(req, res) {
   try {
-    const response = await fetch(
-      "https://api.mta.info/api/serviceAlerts?format=json",
-      {
-        headers: {
-          "x-api-key": process.env.MTA_API_KEY || "",
-        },
-      }
-    );
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": process.env.ANTHROPIC_API_KEY,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(req.body),
+    });
     const data = await response.json();
-    res.setHeader("Access-Control-Allow-Origin", "*");
     res.status(200).json(data);
   } catch (error) {
-    res.status(500).json({ error: "Failed to fetch MTA data" });
+    res.status(500).json({ error: "Failed to fetch" });
   }
 }
